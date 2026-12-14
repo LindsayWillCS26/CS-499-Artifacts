@@ -1,0 +1,220 @@
+import logging
+import os
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote_plus
+
+from bson.errors import InvalidId
+from bson.objectid import ObjectId
+from pymongo import ASCENDING, MongoClient
+from pymongo.errors import ConnectionFailure, PyMongoError
+
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+
+
+class AnimalShelter:
+    """Enhanced CRUD and query layer for the AAC animals collection in MongoDB."""
+
+    def __init__(
+        self,
+        username: Optional[str] = None,
+        password: Optional[str] = None,
+        host: Optional[str] = None,
+        port: Optional[int] = None,
+        db_name: str = "aac",
+        collection_name: str = "animals",
+        auth_source: str = "admin",
+        server_selection_timeout_ms: int = 5000,
+    ) -> None:
+        resolved_user = username or os.getenv("MONGO_USER", "aacuser")
+        resolved_pass = password or os.getenv("MONGO_PASS", "")
+        resolved_host = host or os.getenv("MONGO_HOST", "localhost")
+        resolved_port = int(port if port is not None else os.getenv("MONGO_PORT", "27017"))
+
+        encoded_user = quote_plus(resolved_user)
+        encoded_pass = quote_plus(resolved_pass)
+
+        # Avoid printing sensitive credentials to standard output
+        logger.info(
+            "Initializing MongoDB connection for user '%s' at %s:%s/%s",
+            resolved_user,
+            resolved_host,
+            resolved_port,
+            db_name,
+        )
+
+        if resolved_user and resolved_pass:
+            uri = (
+                f"mongodb://{encoded_user}:{encoded_pass}@"
+                f"{resolved_host}:{resolved_port}/?authSource={auth_source}"
+            )
+        else:
+            uri = f"mongodb://{resolved_host}:{resolved_port}/"
+
+        try:
+            self.client = MongoClient(
+                uri,
+                serverSelectionTimeoutMS=server_selection_timeout_ms,
+            )
+            # Verify connectivity early
+            self.client.admin.command("ping")
+            self.database = self.client[db_name]
+            self.collection = self.database[collection_name]
+            self._ensure_indexes()
+        except ConnectionFailure as exc:
+            logger.error("Failed to connect to MongoDB at %s:%s: %s", resolved_host, resolved_port, exc)
+            raise
+        except PyMongoError as exc:
+            logger.error("MongoDB initialization error: %s", exc)
+            raise
+
+    def _ensure_indexes(self) -> None:
+        """Create indexes on commonly queried shelter fields to improve lookup speed."""
+        try:
+            self.collection.create_index([("animal_id", ASCENDING)], name="idx_animal_id", background=True)
+            self.collection.create_index(
+                [("animal_type", ASCENDING), ("breed", ASCENDING)],
+                name="idx_animal_type_breed",
+                background=True,
+            )
+            self.collection.create_index([("outcome_type", ASCENDING)], name="idx_outcome_type", background=True)
+        except PyMongoError as exc:
+            logger.warning("Could not verify/create indexes: %s", exc)
+
+    @staticmethod
+    def _validate_dict(payload: Any, field_name: str, allow_empty: bool = False) -> Dict[str, Any]:
+        """Validate that a payload is a dictionary and optionally non-empty."""
+        if not isinstance(payload, dict):
+            raise ValueError(f"{field_name} must be a dictionary.")
+        if not allow_empty and len(payload) == 0:
+            raise ValueError(f"{field_name} must be a non-empty dictionary.")
+        return payload
+
+    @staticmethod
+    def _sanitize_update_fields(new_data: Dict[str, Any]) -> Dict[str, Any]:
+        """Prevent top-level operator injection inside update field dictionaries."""
+        sanitized: Dict[str, Any] = {}
+        for key, value in new_data.items():
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError("Update field keys must be non-empty strings.")
+            if key.startswith("$"):
+                raise ValueError(f"Disallowed update field operator '{key}'.")
+            sanitized[key] = value
+        return sanitized
+
+    @staticmethod
+    def _validate_query_filter(query: Dict[str, Any]) -> Dict[str, Any]:
+        """Reject dangerous query operators like $where or $function."""
+        for key, value in query.items():
+            if key in ("$where", "$function", "$accumulator"):
+                raise ValueError(f"Disallowed query operator '{key}'.")
+            if isinstance(value, dict):
+                AnimalShelter._validate_query_filter(value)
+        return query
+
+    def create(self, data: Dict[str, Any]) -> bool:
+        """Insert a single validated document into the collection."""
+        validated_data = self._validate_dict(data, "data", allow_empty=False)
+        clean_data = self._sanitize_update_fields(validated_data)
+        try:
+            result = self.collection.insert_one(clean_data)
+            acknowledged = bool(result.acknowledged)
+            if acknowledged:
+                logger.info("Inserted document with _id=%s", result.inserted_id)
+            return acknowledged
+        except PyMongoError as exc:
+            logger.error("Error during insert operation: %s", exc)
+            return False
+
+    def read(
+        self,
+        query: Optional[Dict[str, Any]] = None,
+        projection: Optional[Dict[str, int]] = None,
+        limit: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """Query documents matching filter criteria; returns a list of dicts."""
+        filter_doc = {} if query is None else self._validate_dict(query, "query", allow_empty=True)
+        safe_filter = self._validate_query_filter(filter_doc)
+        active_projection = projection if projection is not None else {"_id": False}
+
+        try:
+            cursor = self.collection.find(safe_filter, active_projection)
+            if isinstance(limit, int) and limit > 0:
+                cursor = cursor.limit(limit)
+            return list(cursor)
+        except PyMongoError as exc:
+            logger.error("Error during read operation: %s", exc)
+            return []
+
+    def update(self, query: Dict[str, Any], new_data: Dict[str, Any]) -> int:
+        """Update matching documents safely using $set; returns modified document count."""
+        safe_query = self._validate_query_filter(
+            self._validate_dict(query, "query", allow_empty=False)
+        )
+        raw_update = self._validate_dict(new_data, "new_data", allow_empty=False)
+        safe_fields = self._sanitize_update_fields(raw_update)
+
+        try:
+            result = self.collection.update_many(safe_query, {"$set": safe_fields})
+            logger.info("Updated %d document(s).", result.modified_count)
+            return int(result.modified_count)
+        except PyMongoError as exc:
+            logger.error("Error during update operation: %s", exc)
+            return 0
+
+    def delete(self, query: Dict[str, Any]) -> int:
+        """Delete matching documents using a non-empty filter; returns deleted count."""
+        safe_query = self._validate_query_filter(
+            self._validate_dict(query, "query", allow_empty=False)
+        )
+        try:
+            result = self.collection.delete_many(safe_query)
+            logger.info("Deleted %d document(s).", result.deleted_count)
+            return int(result.deleted_count)
+        except PyMongoError as exc:
+            logger.error("Error during delete operation: %s", exc)
+            return 0
+
+    def aggregate_by_field(self, field_name: str, match_filter: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+        """Aggregate document counts by a given field with optional pre-match filtering."""
+        if not isinstance(field_name, str) or not field_name.strip() or field_name.startswith("$"):
+            raise ValueError("field_name must be a valid non-operator field string.")
+
+        pipeline: List[Dict[str, Any]] = []
+        if match_filter:
+            safe_match = self._validate_query_filter(
+                self._validate_dict(match_filter, "match_filter", allow_empty=False)
+            )
+            pipeline.append({"$match": safe_match})
+
+        pipeline.extend(
+            [
+                {"$group": {"_id": f"${field_name}", "count": {"$sum": 1}}},
+                {"$sort": {"count": -1}},
+            ]
+        )
+
+        try:
+            return list(self.collection.aggregate(pipeline))
+        except PyMongoError as exc:
+            logger.error("Error during aggregation on '%s': %s", field_name, exc)
+            return []
+
+    @staticmethod
+    def parse_object_id(oid_str: str) -> Optional[ObjectId]:
+        """Safely convert a hex string into a BSON ObjectId."""
+        try:
+            return ObjectId(oid_str)
+        except (InvalidId, TypeError):
+            logger.warning("Invalid ObjectId string provided: %s", oid_str)
+            return None
+
+    def close(self) -> None:
+        """Close the underlying MongoDB client connection."""
+        if hasattr(self, "client") and self.client is not None:
+            self.client.close()
+            logger.info("MongoDB connection closed.")

@@ -1,0 +1,377 @@
+package com.example.inventroytrackerpro;
+
+import java.util.Locale;
+import java.util.Objects;
+
+/**
+ * Model representing a single tracked inventory item.
+ */
+public class InventoryItem {
+    private final String sku;
+    private String name;
+    private int quantity;
+    private int lowStockThreshold;
+
+    public InventoryItem(String sku, String name, int quantity, int lowStockThreshold) {
+        if (sku == null || sku.trim().isEmpty()) {
+            throw new IllegalArgumentException("SKU/ID cannot be null or empty.");
+        }
+        if (name == null || name.trim().isEmpty()) {
+            throw new IllegalArgumentException("Item name cannot be null or empty.");
+        }
+        if (quantity < 0) {
+            throw new IllegalArgumentException("Quantity cannot be negative.");
+        }
+        if (lowStockThreshold < 0) {
+            throw new IllegalArgumentException("Low-stock threshold cannot be negative.");
+        }
+
+        this.sku = sku.trim().toUpperCase(Locale.ROOT);
+        this.name = name.trim();
+        this.quantity = quantity;
+        this.lowStockThreshold = lowStockThreshold;
+    }
+
+    public String getSku() {
+        return sku;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public void setName(String name) {
+        if (name == null || name.trim().isEmpty()) {
+            throw new IllegalArgumentException("Item name cannot be null or empty.");
+        }
+        this.name = name.trim();
+    }
+
+    public int getQuantity() {
+        return quantity;
+    }
+
+    public void setQuantity(int quantity) {
+        if (quantity < 0) {
+            throw new IllegalArgumentException("Quantity cannot be negative.");
+        }
+        this.quantity = quantity;
+    }
+
+    public int getLowStockThreshold() {
+        return lowStockThreshold;
+    }
+
+    public void setLowStockThreshold(int lowStockThreshold) {
+        if (lowStockThreshold < 0) {
+            throw new IllegalArgumentException("Low-stock threshold cannot be negative.");
+        }
+        this.lowStockThreshold = lowStockThreshold;
+    }
+
+    public boolean isLowStock() {
+        return quantity < lowStockThreshold;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof InventoryItem)) return false;
+        InventoryItem that = (InventoryItem) o;
+        return sku.equals(that.sku);
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(sku);
+    }
+}
+package com.example.inventroytrackerpro;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Manages inventory records using a HashMap for O(1) average SKU lookups
+ * alongside structured filtering and sorting algorithms.
+ */
+public class InventoryManager {
+    private final Map<String, InventoryItem> itemsBySku = new HashMap<>();
+
+    /**
+     * Adds or updates an inventory item in O(1) average time by normalized SKU.
+     */
+    public void upsertItem(InventoryItem item) {
+        if (item == null) {
+            throw new IllegalArgumentException("InventoryItem cannot be null.");
+        }
+        itemsBySku.put(item.getSku(), item);
+    }
+
+    /**
+     * Retrieves an item by SKU in O(1) average time.
+     */
+    public InventoryItem getItemBySku(String sku) {
+        if (sku == null) {
+            return null;
+        }
+        return itemsBySku.get(sku.trim().toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * Removes an item by SKU in O(1) average time.
+     */
+    public boolean removeItemBySku(String sku) {
+        if (sku == null) {
+            return false;
+        }
+        return itemsBySku.remove(sku.trim().toUpperCase(Locale.ROOT)) != null;
+    }
+
+    /**
+     * Searches items by SKU prefix or case-insensitive substring match on name.
+     */
+    public List<InventoryItem> searchItems(String query) {
+        List<InventoryItem> results = new ArrayList<>();
+        if (query == null || query.trim().isEmpty()) {
+            results.addAll(itemsBySku.values());
+            return results;
+        }
+
+        String normalized = query.trim().toLowerCase(Locale.ROOT);
+        for (InventoryItem item : itemsBySku.values()) {
+            boolean matchesSku = item.getSku().toLowerCase(Locale.ROOT).contains(normalized);
+            boolean matchesName = item.getName().toLowerCase(Locale.ROOT).contains(normalized);
+            if (matchesSku || matchesName) {
+                results.add(item);
+            }
+        }
+
+        results.sort(Comparator.comparing(InventoryItem::getName, String.CASE_INSENSITIVE_ORDER));
+        return results;
+    }
+
+    /**
+     * Returns items below their low-stock threshold, sorted by most critical quantity first.
+     */
+    public List<InventoryItem> getLowStockItemsSortedByUrgency() {
+        List<InventoryItem> lowStock = new ArrayList<>();
+        for (InventoryItem item : itemsBySku.values()) {
+            if (item.isLowStock()) {
+                lowStock.add(item);
+            }
+        }
+
+        // Sort ascending by quantity, then by name for deterministic ordering
+        lowStock.sort(Comparator.comparingInt(InventoryItem::getQuantity)
+                .thenComparing(InventoryItem::getName, String.CASE_INSENSITIVE_ORDER));
+        return lowStock;
+    }
+
+    /**
+     * Builds a concise SMS summary for low-stock items.
+     */
+    public String buildLowStockAlertMessage() {
+        List<InventoryItem> lowStock = getLowStockItemsSortedByUrgency();
+        if (lowStock.isEmpty()) {
+            return null;
+        }
+
+        StringBuilder sb = new StringBuilder("Low Stock Alert: ");
+        for (int i = 0; i < lowStock.size(); i++) {
+            InventoryItem item = lowStock.get(i);
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(item.getName())
+                    .append(" (")
+                    .append(item.getQuantity())
+                    .append("/")
+                    .append(item.getLowStockThreshold())
+                    .append(")");
+        }
+        return sb.toString();
+    }
+
+    public int size() {
+        return itemsBySku.size();
+    }
+}
+package com.example.inventroytrackerpro;
+
+import android.content.Intent;
+import android.os.Bundle;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.Toast;
+import androidx.appcompat.app.AppCompatActivity;
+
+public class LoginActivity extends AppCompatActivity {
+
+    EditText usernameInput, passwordInput;
+    Button loginButton, registerButton;
+    DatabaseHelper dbHelper;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_login);
+
+        dbHelper = new DatabaseHelper(this);
+
+        usernameInput = findViewById(R.id.usernameInput);
+        passwordInput = findViewById(R.id.passwordInput);
+        loginButton = findViewById(R.id.loginButton);
+        registerButton = findViewById(R.id.registerButton);
+
+        //Handle the Login click action
+        loginButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String user = usernameInput.getText().toString().trim();
+                String pass = passwordInput.getText().toString().trim();
+
+                if (user.isEmpty() || pass.isEmpty()) {
+                    Toast.makeText(LoginActivity.this, "Please enter username and password", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                boolean isValid = dbHelper.checkUser(user, pass);
+                if (isValid) {
+                    Toast.makeText(LoginActivity.this, "Login Successful!", Toast.LENGTH_SHORT).show();
+                    //Proceed to Main Inventory Grid Activity
+                    Intent intent = new Intent(LoginActivity.this, MainActivity.class);
+                    startActivity(intent);
+                    finish();
+                }else {
+                    Toast.makeText(LoginActivity.this, "Invalid credentials. If new, please register.", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        //Handle New User Registration
+        registerButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String user = usernameInput.getText().toString().trim();
+                String pass = passwordInput.getText().toString().trim();
+
+                if (user.isEmpty() || pass.isEmpty()) {
+                    Toast.makeText(LoginActivity.this, "Enter username and password to register", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (dbHelper.checkUserExists(user)) {
+                    Toast.makeText(LoginActivity.this, "User already exists! Try logging in.", Toast.LENGTH_SHORT).show();
+                }else{
+                    boolean inserted = dbHelper.registerUser(user, pass);
+                    if (inserted) {
+                        Toast.makeText(LoginActivity.this, "Account created successfully! You can now log in.", Toast.LENGTH_SHORT).show();
+                    }else{
+                        Toast.makeText(LoginActivity.this, "Registration failed.", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            }
+        });
+
+    }
+}
+package com.example.inventroytrackerpro;
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.telephony.SmsManager;
+import android.widget.Toast;
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+
+public class MainActivity extends AppCompatActivity {
+    private static final int SMS_PERMISSION_CODE = 101;
+    private static final int DEFAULT_LOW_STOCK_THRESHOLD = 5;
+
+    private final InventoryManager inventoryManager = new InventoryManager();
+    private String pendingAlertMessage;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+        seedSampleInventoryIfEmpty();
+    }
+
+    private void seedSampleInventoryIfEmpty() {
+        if (inventoryManager.size() == 0) {
+            inventoryManager.upsertItem(new InventoryItem("SKU-101", "Thermal Labels", 3, DEFAULT_LOW_STOCK_THRESHOLD));
+            inventoryManager.upsertItem(new InventoryItem("SKU-102", "Shipping Tape", 12, DEFAULT_LOW_STOCK_THRESHOLD));
+            inventoryManager.upsertItem(new InventoryItem("SKU-103", "Poly Mailers", 2, DEFAULT_LOW_STOCK_THRESHOLD));
+        }
+    }
+
+    /**
+     * Evaluates low-stock items using InventoryManager and dispatches an SMS alert if needed.
+     */
+    public void evaluateAndNotifyLowStock() {
+        String alertMessage = inventoryManager.buildLowStockAlertMessage();
+        if (alertMessage != null) {
+            checkAndSendSMSAlert(alertMessage);
+        }
+    }
+
+    // Call this method when an inventory threshold triggers an alert (e.g. Stock < 5)
+    private void checkAndSendSMSAlert(String messageBody) {
+        if (messageBody == null || messageBody.trim().isEmpty()) {
+            return;
+        }
+        this.pendingAlertMessage = messageBody;
+
+        // Check if SMS permission is already granted
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
+                == PackageManager.PERMISSION_GRANTED) {
+            sendSMS(pendingAlertMessage);
+            pendingAlertMessage = null;
+        } else {
+            // Request permission at runtime
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.SEND_SMS}, SMS_PERMISSION_CODE);
+        }
+    }
+
+    private void sendSMS(String message) {
+        try {
+            SmsManager smsManager = SmsManager.getDefault();
+            // Use a dummy or a test phone number for emulator testing
+            smsManager.sendTextMessage("5551234567", null, message, null, null);
+            Toast.makeText(this, "Inventory Alert SMS Sent!", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "SMS failed to send.", Toast.LENGTH_SHORT).show();
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == SMS_PERMISSION_CODE) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "SMS permission granted.", Toast.LENGTH_SHORT).show();
+                String messageToSend = (pendingAlertMessage != null)
+                        ? pendingAlertMessage
+                        : "Low stock alert: Item quantity is critical!";
+                sendSMS(messageToSend);
+                pendingAlertMessage = null;
+            } else {
+                // User denied permission: App MUST continue functioning normally without crashing!
+                pendingAlertMessage = null;
+                Toast.makeText(this,
+                        "SMS permission denied. App will continue without text alerts.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+}

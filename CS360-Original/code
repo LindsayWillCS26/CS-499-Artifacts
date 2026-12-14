@@ -1,0 +1,59 @@
+package com.example.inventroytrackerpro;
+
+
+import android.Manifest;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
+import android.telephony.SmsManager;
+import android.widget.Toast;
+import androidx.annotation.NonNull;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
+
+public class MainActivity extends AppCompatActivity {
+    private static final int SMS_PERMISSION_CODE = 101;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
+    }
+
+    //Call this method when an inventory threshold triggers an alert (e.g. Stock < 5)
+    private void checkAndSendSMSAlert(String messageBody) {
+        //Check if SMS permission is already granted
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
+                == PackageManager.PERMISSION_GRANTED) {
+            sendSMS(messageBody);
+        } else {
+            //Request permission at runtime
+            ActivityCompat.requestPermissions(this,
+                    new String[]{Manifest.permission.SEND_SMS}, SMS_PERMISSION_CODE);
+        }
+    }
+
+    private void sendSMS(String message) {
+        try {
+            SmsManager smsManager = SmsManager.getDefault();
+            //Use a dummy or a test phone number for emulator testing
+            smsManager.sendTextMessage("5551234567", null, message, null, null);
+            Toast.makeText(this, "Inventory Alert SMS Sent!", Toast.LENGTH_SHORT).show();
+        } catch (Exception e) {
+            Toast.makeText(this, "SMS failed to send.", Toast.LENGTH_SHORT).show();
+            e.printStackTrace();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == SMS_PERMISSION_CODE) {
+            Toast.makeText(this, "SMS permission granted.", Toast.LENGTH_SHORT).show();
+            sendSMS("Low stock alert: Item quantity is critical!");
+        } else {
+            //USer denied permission : App MUST continue functioning normally without crashing!
+            Toast.makeText(this, "SMS permission denied. App will continue without text alerts.", Toast.LENGTH_LONG).show();
+        }
+    }
+}
